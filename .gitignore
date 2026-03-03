@@ -1,0 +1,34 @@
+# Environment
+.env
+*.env.local
+
+# Generated outputs (user-specific, not committed)
+snapshots/
+reports/
+migrated/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+env/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp

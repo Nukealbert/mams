@@ -1,0 +1,10 @@
+anthropic>=0.40.0
+streamlit>=1.40.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+requests>=2.31.0
+playwright>=1.40.0
+Pillow>=10.0.0
+semver>=3.0.0
+rich>=13.0.0
+pathspec>=0.12.0
