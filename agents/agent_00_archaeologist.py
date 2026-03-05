@@ -2,10 +2,10 @@
 MAMS — Agent 00: Archaeologist (Pre-Migration Intelligence)
 
 Tasks:
-  00.1 — Dependency graph construction
-  00.2 — Rendering mode detection (SSR/SSG/ISR/CSR/RSC per route)
+  00.1 — Dependency graph construction (JS: package.json, Java: pom.xml/build.gradle, Python: requirements.txt/pyproject.toml)
+  00.2 — Rendering mode detection (SSR/SSG/ISR/CSR/RSC per route — JS only)
   00.3 — API contract snapshot (routes, schemas, status codes)
-  00.4 — State architecture map (Redux, Zustand, Context, Jotai, Recoil)
+  00.4 — State architecture map (Redux, Vuex, MobX, Pinia, Zustand, Context, Django sessions)
   00.5 — SEO snapshot (title, meta, OG, canonical, h1, JSON-LD)
   00.6 — Pre-migration screenshot capture
   00.7 — Test coverage baseline
@@ -29,63 +29,132 @@ class ArchaeologistAgent(BaseAgent):
     phase_name = "SNAPSHOT"
 
     def run_tasks(self, prior_failures):
-        self._task_001_dep_graph()
-        self._task_002_rendering_modes()
-        self._task_003_api_contract()
-        self._task_004_state_map()
-        self._task_005_seo_snapshot()
+        lang = self.config.language_family
+        self._task_001_dep_graph(lang)
+        self._task_002_rendering_modes(lang)
+        self._task_003_api_contract(lang)
+        self._task_004_state_map(lang)
+        self._task_005_seo_snapshot(lang)
         self._task_006_screenshots()
-        self._task_007_test_baseline()
+        self._task_007_test_baseline(lang)
 
     # ─── Task 00.1 — Dependency Graph ─────────────────────────────────────────
 
-    def _task_001_dep_graph(self):
-        self.log("Task 00.1: Building dependency graph...")
+    def _task_001_dep_graph(self, lang: str):
+        self.log(f"Task 00.1: Building dependency graph (language_family={lang})...")
         try:
-            pkg_path = Path(self.config.source_path) / "package.json"
-            if not pkg_path.exists():
-                self.log("No package.json found — skipping dep graph", level="WARN")
-                self.write_snapshot("dep-graph.json", {"direct": {}, "incompatible_with_target": [], "upgrade_map": {}})
-                self.task_done("00.1")
-                return
+            src = Path(self.config.source_path)
 
-            pkg = json.loads(pkg_path.read_text())
-            all_deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+            if lang == "java":
+                self._dep_graph_java(src)
+            elif lang == "python":
+                self._dep_graph_python(src)
+            else:
+                self._dep_graph_javascript(src)
 
-            # Ask LLM to analyze dependencies for migration
-            prompt = (
-                f"Source stack: {self.config.source_stack.value}\n"
-                f"Target stack: {self.config.target_stack.value}\n\n"
-                f"package.json dependencies:\n{json.dumps(all_deps, indent=2)}\n\n"
-                "Analyze these dependencies and return a JSON object with:\n"
-                "{\n"
-                '  "direct": { "<pkg>": { "current": "<version>", "action": "KEEP|REMOVE|REPLACE|UPGRADE", "replace_with": "<new_pkg>", "notes": "<reason>" } },\n'
-                '  "incompatible_with_target": ["<pkg1>", "<pkg2>"],\n'
-                '  "upgrade_map": { "<old_pkg>": "<what replaces it>" },\n'
-                '  "deprecated": ["<pkg>"],\n'
-                '  "new_packages_required": ["<pkg>"]\n'
-                "}"
-            )
-            system = (
-                "You are an expert Node.js dependency migration analyst. "
-                "Analyze package dependencies for a migration and return structured JSON. "
-                "Be thorough — every dependency that will break or need replacing must be identified."
-            )
-            result = self.ask_llm_json(system, prompt)
-            self.write_snapshot("dep-graph.json", result)
             self.task_done("00.1")
         except Exception as e:
             self._add_failure(
                 "00.1", "Dependency Graph", FailureType.UNKNOWN, Severity.HIGH,
-                str(e), "Failed to parse package.json or get LLM analysis.",
-                "Verify package.json exists at project root.",
+                str(e), "Failed to parse dependency manifest or get LLM analysis.",
+                "Verify the project root has a valid dependency manifest.",
             )
             self.task_fail("00.1")
 
+    def _dep_graph_javascript(self, src: Path):
+        pkg_path = src / "package.json"
+        if not pkg_path.exists():
+            self.log("No package.json found — skipping dep graph", level="WARN")
+            self.write_snapshot("dep-graph.json", {"direct": {}, "incompatible_with_target": [], "upgrade_map": {}})
+            return
+
+        pkg = json.loads(pkg_path.read_text())
+        all_deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+
+        prompt = (
+            f"Source stack: {self.config.source_stack.value}\n"
+            f"Target stack: {self.config.target_stack.value}\n\n"
+            f"package.json dependencies:\n{json.dumps(all_deps, indent=2)}\n\n"
+            "Analyze these dependencies and return a JSON object with:\n"
+            '{ "direct": { "<pkg>": { "current": "<ver>", "action": "KEEP|REMOVE|REPLACE|UPGRADE", '
+            '"replace_with": "<new_pkg>", "notes": "<reason>" } }, '
+            '"incompatible_with_target": [], "upgrade_map": {}, "deprecated": [], "new_packages_required": [] }'
+        )
+        system = (
+            "You are an expert Node.js dependency migration analyst. "
+            "Analyze package dependencies and return structured JSON only."
+        )
+        result = self.ask_llm_json(system, prompt)
+        self.write_snapshot("dep-graph.json", result)
+
+    def _dep_graph_java(self, src: Path):
+        manifest_content = ""
+        manifest_type = "unknown"
+
+        pom = src / "pom.xml"
+        gradle = src / "build.gradle"
+        gradle_kts = src / "build.gradle.kts"
+
+        if pom.exists():
+            manifest_content = pom.read_text(encoding="utf-8", errors="ignore")[:6000]
+            manifest_type = "maven"
+        elif gradle_kts.exists():
+            manifest_content = gradle_kts.read_text(encoding="utf-8", errors="ignore")[:6000]
+            manifest_type = "gradle-kts"
+        elif gradle.exists():
+            manifest_content = gradle.read_text(encoding="utf-8", errors="ignore")[:6000]
+            manifest_type = "gradle"
+
+        prompt = (
+            f"Source: {self.config.source_stack.value} → Target: {self.config.target_stack.value}\n"
+            f"Build tool: {manifest_type}\n\n"
+            f"Manifest:\n{manifest_content}\n\n"
+            "Return JSON: { \"dependencies\": {\"<groupId:artifactId>\": {\"version\": \"\", \"action\": \"KEEP|UPGRADE|REPLACE|REMOVE\", \"replace_with\": \"\", \"notes\": \"\"}}, "
+            "\"spring_boot_version_target\": \"3.x\", \"java_version_target\": \"21\", \"new_dependencies_required\": [] }"
+        )
+        system = "You are a Java/Maven/Gradle dependency migration expert. Return structured JSON only."
+        result = self.ask_llm_json(system, prompt)
+        result["manifest_type"] = manifest_type
+        self.write_snapshot("dep-graph.json", result)
+
+    def _dep_graph_python(self, src: Path):
+        deps_content = ""
+        manifest_type = "unknown"
+
+        req = src / "requirements.txt"
+        pyproject = src / "pyproject.toml"
+        pipfile = src / "Pipfile"
+
+        if pyproject.exists():
+            deps_content = pyproject.read_text(encoding="utf-8", errors="ignore")[:4000]
+            manifest_type = "pyproject.toml"
+        elif req.exists():
+            deps_content = req.read_text(encoding="utf-8", errors="ignore")[:4000]
+            manifest_type = "requirements.txt"
+        elif pipfile.exists():
+            deps_content = pipfile.read_text(encoding="utf-8", errors="ignore")[:4000]
+            manifest_type = "Pipfile"
+
+        prompt = (
+            f"Source: {self.config.source_stack.value} → Target: {self.config.target_stack.value}\n"
+            f"Manifest type: {manifest_type}\n\n"
+            f"Dependencies:\n{deps_content}\n\n"
+            "Return JSON: { \"packages\": {\"<package>\": {\"version\": \"\", \"action\": \"KEEP|UPGRADE|REPLACE|REMOVE\", \"replace_with\": \"\", \"notes\": \"\"}}, "
+            "\"new_packages_required\": [], \"python_version_target\": \"3.12\" }"
+        )
+        system = "You are a Python dependency migration expert. Return structured JSON only."
+        result = self.ask_llm_json(system, prompt)
+        result["manifest_type"] = manifest_type
+        self.write_snapshot("dep-graph.json", result)
+
     # ─── Task 00.2 — Rendering Modes ─────────────────────────────────────────
 
-    def _task_002_rendering_modes(self):
+    def _task_002_rendering_modes(self, lang: str):
         self.log("Task 00.2: Detecting rendering modes per route...")
+        if lang in ("java", "python"):
+            # Non-JS ecosystems: detect server-side view templates only
+            self._detect_server_templates(lang)
+            return
         try:
             src = Path(self.config.source_path)
             route_manifest: Dict[str, Any] = {}
@@ -161,16 +230,59 @@ class ArchaeologistAgent(BaseAgent):
         )
         return self.ask_llm_json(system, prompt)
 
+    def _detect_server_templates(self, lang: str):
+        """For Java/Python projects: snapshot template/view structure."""
+        try:
+            src = Path(self.config.source_path)
+            template_manifest: Dict[str, Any] = {}
+
+            if lang == "java":
+                # Thymeleaf, JSP, FreeMarker
+                for pat in ["**/*.html", "**/*.jsp", "**/*.ftl", "**/*.ftlh"]:
+                    for f in src.glob(pat):
+                        if "node_modules" in str(f) or "target" in str(f):
+                            continue
+                        rel = str(f.relative_to(src))
+                        template_manifest[rel] = {
+                            "type": f.suffix.lstrip("."),
+                            "render_mode": "SSR",
+                        }
+            elif lang == "python":
+                # Jinja2/Django templates
+                for pat in ["**/templates/**/*.html", "**/templates/**/*.jinja", "**/templates/**/*.j2"]:
+                    for f in src.glob(pat):
+                        rel = str(f.relative_to(src))
+                        template_manifest[rel] = {
+                            "type": "server_template",
+                            "render_mode": "SSR",
+                        }
+
+            self.write_snapshot("route-manifest.json", template_manifest)
+            self.task_done("00.2")
+        except Exception as e:
+            self._add_failure("00.2", "Server Template Detection", FailureType.UNKNOWN, Severity.MEDIUM, str(e))
+            self.task_fail("00.2")
+
     # ─── Task 00.3 — API Contract Snapshot ───────────────────────────────────
 
-    def _task_003_api_contract(self):
-        self.log("Task 00.3: Capturing API contract snapshot...")
+    def _task_003_api_contract(self, lang: str):
+        self.log(f"Task 00.3: Capturing API contract snapshot (lang={lang})...")
         try:
             src = Path(self.config.source_path)
             api_files: List[str] = []
+            framework_hint = self.config.source_stack.value
 
-            for pattern in ["**/*router*.{ts,js}", "**/*routes*.{ts,js}", "**/*controller*.{ts,js}", "api/**/*.{ts,js}", "routes/**/*.{ts,js}"]:
-                api_files.extend([str(f.relative_to(src)) for f in src.glob(pattern) if f.is_file()])
+            if lang == "java":
+                # Spring MVC/Boot: look for @RestController, @RequestMapping
+                for pat in ["**/*Controller*.java", "**/*Resource*.java", "**/*RestController*.java"]:
+                    api_files.extend([str(f.relative_to(src)) for f in src.glob(pat) if f.is_file()])
+            elif lang == "python":
+                # Django urls.py, Flask routes, FastAPI routers
+                for pat in ["**/urls.py", "**/routes.py", "**/views.py", "**/api.py", "**/*router*.py"]:
+                    api_files.extend([str(f.relative_to(src)) for f in src.glob(pat) if f.is_file()])
+            else:
+                for pattern in ["**/*router*.{ts,js}", "**/*routes*.{ts,js}", "**/*controller*.{ts,js}", "api/**/*.{ts,js}", "routes/**/*.{ts,js}"]:
+                    api_files.extend([str(f.relative_to(src)) for f in src.glob(pattern) if f.is_file()])
 
             api_files = list(set(api_files))[:20]  # Cap to avoid token overflow
 
@@ -194,7 +306,7 @@ class ArchaeologistAgent(BaseAgent):
                 "Return JSON only."
             )
             prompt = (
-                f"Backend framework: Express/Fastify/NestJS/other\n"
+                f"Backend framework: {framework_hint}\n"
                 f"Source files:\n{json.dumps(code_snippets, indent=2)}\n\n"
                 "Extract the full API contract. Return:\n"
                 "{\n"
@@ -226,25 +338,50 @@ class ArchaeologistAgent(BaseAgent):
 
     # ─── Task 00.4 — State Architecture Map ──────────────────────────────────
 
-    def _task_004_state_map(self):
+    def _task_004_state_map(self, lang: str):
         self.log("Task 00.4: Mapping state architecture...")
         try:
             src = Path(self.config.source_path)
             state_files: Dict[str, str] = {}
 
-            patterns = [
-                "**/*Slice*.{ts,js}", "**/*slice*.{ts,js}",
-                "**/*store*.{ts,js}", "**/*Store*.{ts,js}",
-                "**/*context*.{tsx,ts,jsx,js}", "**/*Context*.{tsx,ts,jsx,js}",
-                "**/*atom*.{ts,js}", "**/*atoms*.{ts,js}",
-            ]
-            for pat in patterns:
-                for f in src.glob(pat):
-                    rel = str(f.relative_to(src))
-                    try:
-                        state_files[rel] = f.read_text(encoding="utf-8", errors="ignore")[:2000]
-                    except Exception:
-                        pass
+            if lang == "java":
+                # Java: no client-side state. Capture Spring beans / services.
+                for pat in ["**/*Service*.java", "**/*Repository*.java", "**/*Bean*.java"]:
+                    for f in src.glob(pat):
+                        if "test" in str(f).lower():
+                            continue
+                        rel = str(f.relative_to(src))
+                        try:
+                            state_files[rel] = f.read_text(encoding="utf-8", errors="ignore")[:1000]
+                        except Exception:
+                            pass
+            elif lang == "python":
+                # Python: Django models, Flask-Login session
+                for pat in ["**/models.py", "**/model.py", "**/*model*.py"]:
+                    for f in src.glob(pat):
+                        rel = str(f.relative_to(src))
+                        try:
+                            state_files[rel] = f.read_text(encoding="utf-8", errors="ignore")[:1000]
+                        except Exception:
+                            pass
+            else:
+                patterns = [
+                    "**/*Slice*.{ts,js}", "**/*slice*.{ts,js}",
+                    "**/*store*.{ts,js}", "**/*Store*.{ts,js}",
+                    "**/*context*.{tsx,ts,jsx,js}", "**/*Context*.{tsx,ts,jsx,js}",
+                    "**/*atom*.{ts,js}", "**/*atoms*.{ts,js}",
+                    # Vue Vuex / Pinia
+                    "**/store/**/*.{ts,js,vue}",
+                    # Angular services
+                    "**/*service*.ts", "**/*.store.ts",
+                ]
+                for pat in patterns:
+                    for f in src.glob(pat):
+                        rel = str(f.relative_to(src))
+                        try:
+                            state_files[rel] = f.read_text(encoding="utf-8", errors="ignore")[:2000]
+                        except Exception:
+                            pass
 
             if not state_files:
                 self.write_snapshot("state-flow.json", {"redux": {}, "zustand": {}, "context": [], "note": "No state files found"})
@@ -272,8 +409,12 @@ class ArchaeologistAgent(BaseAgent):
 
     # ─── Task 00.5 — SEO Snapshot ─────────────────────────────────────────────
 
-    def _task_005_seo_snapshot(self):
+    def _task_005_seo_snapshot(self, lang: str):
         self.log("Task 00.5: Capturing SEO snapshot (static analysis)...")
+        if lang == "java":
+            # Java: SEO typically in Thymeleaf templates — scan HTML templates
+            self._seo_java_templates()
+            return
         try:
             src = Path(self.config.source_path)
             route_manifest = self.read_snapshot("route-manifest.json") or {}
@@ -355,20 +496,59 @@ class ArchaeologistAgent(BaseAgent):
             self.log(f"Screenshot capture failed (non-critical): {e}", level="WARN")
             self.task_done("00.6")  # Non-blocking — screenshots are best-effort
 
-    # ─── Task 00.7 — Test Coverage Baseline ──────────────────────────────────
-
-    def _task_007_test_baseline(self):
-        self.log("Task 00.7: Capturing test coverage baseline...")
+    def _seo_java_templates(self):
+        """SEO snapshot for Java Thymeleaf/JSP templates."""
         try:
             src = Path(self.config.source_path)
-            test_files = list(src.glob("**/*.test.{ts,tsx,js,jsx}")) + list(src.glob("**/*.spec.{ts,tsx,js,jsx}"))
-            test_count = len(test_files)
+            seo_snapshot: Dict[str, Any] = {}
+            for f in list(src.glob("**/templates/**/*.html")) + list(src.glob("**/*.jsp")):
+                if "target" in str(f):
+                    continue
+                rel = str(f.relative_to(src))
+                content = f.read_text(encoding="utf-8", errors="ignore")[:2000]
+                system = "You are an SEO metadata analyst. Return JSON only."
+                prompt = (
+                    f"File: {rel}\nContent:\n{content}\n\n"
+                    "Extract: {\"title\": null, \"meta_description\": null, \"h1\": [], \"og_title\": null, \"robots_meta\": \"index,follow\"}"
+                )
+                seo_snapshot[rel] = self.ask_llm_json(system, prompt)
+            self.write_snapshot("seo-snapshot.json", seo_snapshot)
+            self.task_done("00.5")
+        except Exception as e:
+            self._add_failure("00.5", "SEO Snapshot (Java)", FailureType.SEO, Severity.MEDIUM, str(e))
+            self.task_fail("00.5")
+
+    # ─── Task 00.7 — Test Coverage Baseline ──────────────────────────────────
+
+    def _task_007_test_baseline(self, lang: str):
+        self.log(f"Task 00.7: Capturing test coverage baseline (lang={lang})...")
+        try:
+            src = Path(self.config.source_path)
+
+            if lang == "java":
+                # JUnit tests
+                test_files = list(src.glob("**/src/test/**/*.java"))
+                framework = self._detect_test_framework_java(src)
+            elif lang == "python":
+                # pytest / unittest
+                test_files = list(src.glob("**/test_*.py")) + list(src.glob("**/*_test.py")) + list(src.glob("**/tests/**/*.py"))
+                framework = "pytest"
+            else:
+                # JS ecosystem
+                test_files = (
+                    list(src.glob("**/*.test.ts")) + list(src.glob("**/*.test.tsx")) +
+                    list(src.glob("**/*.test.js")) + list(src.glob("**/*.test.jsx")) +
+                    list(src.glob("**/*.spec.ts")) + list(src.glob("**/*.spec.tsx")) +
+                    list(src.glob("**/*.spec.js")) + list(src.glob("**/*.spec.jsx"))
+                )
+                framework = self._detect_test_framework_js(src)
 
             baseline = {
-                "total_test_files": test_count,
-                "test_framework": self._detect_test_framework(src),
+                "total_test_files": len(test_files),
+                "test_framework": framework,
                 "test_files": [str(f.relative_to(src)) for f in test_files[:50]],
                 "coverage": {"lines": 0, "branches": 0, "functions": 0},
+                "language_family": lang,
                 "note": "Static analysis only — run tests to get exact coverage numbers.",
             }
 
@@ -378,13 +558,41 @@ class ArchaeologistAgent(BaseAgent):
             self._add_failure("00.7", "Test Coverage Baseline", FailureType.UNKNOWN, Severity.MEDIUM, str(e))
             self.task_fail("00.7")
 
-    def _detect_test_framework(self, src: Path) -> str:
+    def _detect_test_framework_js(self, src: Path) -> str:
         pkg_path = src / "package.json"
         if pkg_path.exists():
-            pkg = json.loads(pkg_path.read_text())
-            all_deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-            if "vitest" in all_deps:
-                return "vitest"
-            if "jest" in all_deps or "@jest/core" in all_deps:
-                return "jest"
+            try:
+                pkg = json.loads(pkg_path.read_text())
+                all_deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+                if "vitest" in all_deps:
+                    return "vitest"
+                if "jest" in all_deps or "@jest/core" in all_deps:
+                    return "jest"
+                if "mocha" in all_deps:
+                    return "mocha"
+                if "enzyme" in all_deps:
+                    return "enzyme"
+            except Exception:
+                pass
         return "unknown"
+
+    def _detect_test_framework(self, src: Path) -> str:
+        """Backward-compat alias for JS test framework detection."""
+        return self._detect_test_framework_js(src)
+
+    def _detect_test_framework_java(self, src: Path) -> str:
+        pom = src / "pom.xml"
+        if pom.exists():
+            content = pom.read_text(encoding="utf-8", errors="ignore")
+            if "junit-jupiter" in content or "junit5" in content.lower():
+                return "junit5"
+            if "junit" in content:
+                return "junit4"
+        gradle = src / "build.gradle"
+        if gradle.exists():
+            content = gradle.read_text(encoding="utf-8", errors="ignore")
+            if "junit-jupiter" in content:
+                return "junit5"
+            if "junit" in content:
+                return "junit4"
+        return "junit4"

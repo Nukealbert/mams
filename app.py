@@ -17,7 +17,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from config import MigrationConfig, SourceStack, TargetStack, VALID_MIGRATION_PATHS
+from config import (
+    MigrationConfig, SourceStack, TargetStack, StackCategory,
+    VALID_MIGRATION_PATHS, SOURCE_STACK_CATEGORIES, MIGRATION_DESCRIPTIONS,
+)
 from llm_client import LLMClient, LLMError
 from orchestrator import MigrationOrchestrator
 from mams_types import FSMState, LLMConfig, LLMProvider
@@ -161,11 +164,16 @@ def render_sidebar() -> Optional[LLMConfig]:
                     st.error(str(e))
 
         st.divider()
-        st.caption("v1.0 · Open Source · [GitHub](#)")
+        st.caption("v2.0 · Open Source · [GitHub](https://github.com/Nukealbert/mams)")
         return llm_config
 
 
 # ─── Main area ────────────────────────────────────────────────────────────────
+
+def _get_stacks_for_category(category: StackCategory) -> list[SourceStack]:
+    """Return all source stacks belonging to the given category."""
+    return [s for s, c in SOURCE_STACK_CATEGORIES.items() if c == category]
+
 
 def render_migration_config() -> Optional[MigrationConfig]:
     st.header("Migration Configuration")
@@ -185,18 +193,64 @@ def render_migration_config() -> Optional[MigrationConfig]:
         )
 
     with col2:
-        source_stack = st.selectbox(
-            "Source Stack",
-            options=[s.value for s in SourceStack],
+        # ── Step 1: Pick category ──
+        category_options = [c.value for c in StackCategory]
+        selected_category_str = st.selectbox(
+            "1. Migration Category",
+            options=category_options,
+            help="Filter by ecosystem to narrow down your source stack choices.",
         )
-        selected_source = SourceStack(source_stack)
+        selected_category = StackCategory(selected_category_str)
+
+        # ── Step 2: Pick source stack (filtered by category) ──
+        category_stacks = _get_stacks_for_category(selected_category)
+        if not category_stacks:
+            st.error(f"No migration paths available for {selected_category_str}")
+            return None
+
+        source_stack_str = st.selectbox(
+            "2. Source Stack (From)",
+            options=[s.value for s in category_stacks],
+            help="The framework/library you are migrating away from.",
+        )
+        selected_source = SourceStack(source_stack_str)
         allowed_targets = VALID_MIGRATION_PATHS.get(selected_source, [])
 
-        target_stack = st.selectbox(
-            "Target Stack",
-            options=[t.value for t in allowed_targets] if allowed_targets else ["No valid targets"],
+        # ── Step 3: Pick target ──
+        if not allowed_targets:
+            st.error(f"No valid migration targets for {source_stack_str}")
+            return None
+
+        target_stack_str = st.selectbox(
+            "3. Target Stack (To)",
+            options=[t.value for t in allowed_targets],
             help="Only valid migration paths are shown.",
         )
+
+    # ── Migration description ──
+    try:
+        selected_target = TargetStack(target_stack_str)
+        desc_key = (selected_source, selected_target)
+        description = MIGRATION_DESCRIPTIONS.get(desc_key)
+        if description:
+            st.info(f"**{selected_source.value} → {selected_target.value}**\n\n{description}")
+    except ValueError:
+        return None
+
+    # ── Ecosystem info badge ──
+    lang_fam = "java" if selected_source in {
+        SourceStack.SPRING_BOOT_2, SourceStack.JAVA_8_11
+    } else ("python" if selected_source in {
+        SourceStack.DJANGO_3_4, SourceStack.FLASK_1_2, SourceStack.SQLALCHEMY_V1
+    } else "javascript")
+
+    eco_badge_map = {
+        "javascript": ("🟨 JavaScript / TypeScript", "blue"),
+        "java": ("☕ Java / Spring Boot", "orange"),
+        "python": ("🐍 Python", "green"),
+    }
+    badge_text, badge_color = eco_badge_map.get(lang_fam, ("Unknown", "gray"))
+    st.caption(f"**Ecosystem:** {badge_text} · **Category:** {selected_category.value}")
 
     with st.expander("Advanced Options"):
         col3, col4 = st.columns(2)
@@ -210,15 +264,6 @@ def render_migration_config() -> Optional[MigrationConfig]:
             include_tests = st.checkbox("Include Tests", value=True)
 
     if not project_name or not source_path:
-        return None
-
-    if not allowed_targets:
-        st.error(f"No valid migration targets for {source_stack}")
-        return None
-
-    try:
-        selected_target = TargetStack(target_stack)
-    except ValueError:
         return None
 
     config = MigrationConfig(
@@ -393,7 +438,8 @@ def main():
 
     st.title("MAMS — Multi-Agent Migration System")
     st.caption(
-        "Automated full-stack web app migration with ≥95% accuracy target. "
+        "50+ migration paths across React, Vue, Angular, NestJS, Spring Boot, Django, FastAPI, and more. "
+        "8 specialized agents · ≥95% accuracy target · Recursive self-healing · "
         "Snapshot → Infrastructure → Frontend → Backend → QA → Accuracy Gate."
     )
 

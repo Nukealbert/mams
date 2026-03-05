@@ -2,12 +2,12 @@
 MAMS — Agent 01: Infrastructure Migration
 
 Tasks:
-  01.1 — Webpack/Babel → Vite + SWC (package.json, vite.config.ts)
-  01.2 — Environment variable migration (REACT_APP_* → VITE_*)
-  01.3 — TypeScript config migration
-  01.4 — package.json scripts migration
-  01.5 — HTML entry point migration
-  01.6 — Polyfill chain migration
+  01.1 — Build tool migration (JS: Webpack/Babel→Vite+SWC | Java: pom.xml/build.gradle | Python: requirements.txt)
+  01.2 — Environment variable migration
+  01.3 — TypeScript / compiler config migration
+  01.4 — Scripts / build commands migration
+  01.5 — HTML entry point migration (JS only)
+  01.6 — Polyfill chain migration (JS only)
   01.7 — CI/CD pipeline migration
 
 Gate: migrated build must compile with zero errors.
@@ -33,14 +33,24 @@ class InfrastructureAgent(BaseAgent):
         self.copy_entire_source()
 
         dep_graph = self.read_snapshot("dep-graph.json") or {}
+        lang = self.config.language_family
 
-        self._task_011_vite_migration(dep_graph)
-        self._task_012_env_vars()
-        self._task_013_tsconfig()
-        self._task_014_scripts()
-        self._task_015_html_entry()
-        self._task_016_polyfills(dep_graph)
-        self._task_017_cicd()
+        if lang == "java":
+            self._task_011_java_build(dep_graph)
+            self._task_012_java_env()
+            self._task_017_cicd()
+        elif lang == "python":
+            self._task_011_python_deps(dep_graph)
+            self._task_012_python_env()
+            self._task_017_cicd()
+        else:
+            self._task_011_vite_migration(dep_graph)
+            self._task_012_env_vars()
+            self._task_013_tsconfig()
+            self._task_014_scripts()
+            self._task_015_html_entry()
+            self._task_016_polyfills(dep_graph)
+            self._task_017_cicd()
 
     # ─── Task 01.1 — Vite + SWC ───────────────────────────────────────────────
 
@@ -339,3 +349,196 @@ class InfrastructureAgent(BaseAgent):
         except Exception as e:
             self._add_failure("01.7", "CI/CD Migration", FailureType.BUILD, Severity.LOW, str(e))
             self.task_fail("01.7")
+
+    # ─── Java Build Migration ──────────────────────────────────────────────────
+
+    def _task_011_java_build(self, dep_graph: dict):
+        self.log("Task 01.1: Migrating Java build configuration (Spring Boot 2 → 3)...")
+        try:
+            from protocols import java_migration_rules
+            out = Path(self.config.output_path)
+
+            # Try Maven pom.xml first
+            pom_path = out / "pom.xml"
+            if pom_path.exists():
+                content = pom_path.read_text(encoding="utf-8")
+                instructions = (
+                    java_migration_rules.as_prompt_context_spring() + "\n\n"
+                    "Update this pom.xml for Spring Boot 3.x:\n"
+                    "1. Change spring-boot-starter-parent version to 3.2.x\n"
+                    "2. Change java.version property to 21\n"
+                    "3. Replace all javax.* dependency coordinates with jakarta.* equivalents\n"
+                    "4. Update spring-security version if explicitly declared\n"
+                    "5. Add jakarta.xml.bind-api if jaxb was in use\n"
+                    "6. Preserve all other dependencies unchanged\n"
+                    "Return ONLY the updated pom.xml XML content."
+                )
+                updated = self.ask_llm(
+                    "You are a Maven pom.xml migration expert. Return only valid XML.",
+                    instructions + f"\n\nCurrent pom.xml:\n{content[:6000]}"
+                )
+                pom_path.write_text(updated, encoding="utf-8")
+                self._files_changed.append("pom.xml")
+                self.log("  Updated pom.xml for Spring Boot 3")
+
+            # Try Gradle
+            for gradle_file in ["build.gradle", "build.gradle.kts"]:
+                gradle_path = out / gradle_file
+                if gradle_path.exists():
+                    content = gradle_path.read_text(encoding="utf-8")
+                    instructions = (
+                        "Update this Gradle build file for Spring Boot 3.x:\n"
+                        "1. Change id 'org.springframework.boot' version to '3.2.x'\n"
+                        "2. Change sourceCompatibility / javaVersion to JavaVersion.VERSION_21\n"
+                        "3. Replace javax.* dependencies with jakarta.* equivalents\n"
+                        "Return ONLY the updated Gradle file content."
+                    )
+                    updated = self.ask_llm(
+                        "You are a Gradle migration expert. Return only valid Gradle build file content.",
+                        instructions + f"\n\nCurrent {gradle_file}:\n{content[:4000]}"
+                    )
+                    gradle_path.write_text(updated, encoding="utf-8")
+                    self._files_changed.append(gradle_file)
+                    self.log(f"  Updated {gradle_file} for Spring Boot 3")
+
+            self.task_done("01.1")
+        except Exception as e:
+            self._add_failure("01.1", "Java Build Migration", FailureType.BUILD, Severity.CRITICAL, str(e))
+            self.task_fail("01.1")
+
+    def _task_012_java_env(self):
+        self.log("Task 01.2: Migrating Java application properties...")
+        try:
+            from protocols import java_migration_rules
+            out = Path(self.config.output_path)
+
+            for props_file in list(out.glob("**/application.properties")) + list(out.glob("**/application.yml")) + list(out.glob("**/application.yaml")):
+                if "target" in str(props_file):
+                    continue
+                content = props_file.read_text(encoding="utf-8")
+                instructions = (
+                    java_migration_rules.as_prompt_context_spring() + "\n\n"
+                    "Update these application properties for Spring Boot 3:\n"
+                    "1. Apply all property renames from RULE SB4\n"
+                    "2. Remove deprecated properties (mark with RULE SB4)\n"
+                    "3. Add spring.threads.virtual.enabled=true for Java 21\n"
+                    "Return ONLY the updated properties file content."
+                )
+                updated = self.ask_llm(
+                    "You are a Spring Boot properties migration expert. Return only the updated properties content.",
+                    instructions + f"\n\nCurrent {props_file.name}:\n{content[:4000]}"
+                )
+                props_file.write_text(updated, encoding="utf-8")
+                self._files_changed.append(str(props_file.relative_to(out)))
+
+            self.task_done("01.2")
+        except Exception as e:
+            self._add_failure("01.2", "Java Properties Migration", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("01.2")
+
+    # ─── Python Build Migration ───────────────────────────────────────────────
+
+    def _task_011_python_deps(self, dep_graph: dict):
+        self.log("Task 01.1: Migrating Python dependencies...")
+        try:
+            from protocols import python_migration_rules
+            out = Path(self.config.output_path)
+
+            # requirements.txt
+            req_path = out / "requirements.txt"
+            if req_path.exists():
+                content = req_path.read_text(encoding="utf-8")
+
+                if "Flask" in self.config.source_stack.value:
+                    instructions = (
+                        python_migration_rules.as_prompt_context_flask_to_fastapi() + "\n\n"
+                        "Update requirements.txt for FastAPI migration:\n"
+                        "1. Replace: Flask → fastapi, uvicorn[standard]\n"
+                        "2. Replace: flask-sqlalchemy → sqlalchemy[asyncio], asyncpg\n"
+                        "3. Replace: flask-login → python-jose[cryptography], passlib[bcrypt]\n"
+                        "4. Replace: flask-migrate → alembic\n"
+                        "5. Add: pydantic-settings>=2.0\n"
+                        "6. Keep: all other packages\n"
+                        "Return ONLY the updated requirements.txt content."
+                    )
+                elif "Django" in self.config.source_stack.value:
+                    instructions = (
+                        "Update requirements.txt for Django 5 migration:\n"
+                        "1. Upgrade Django to >=5.0\n"
+                        "2. Upgrade djangorestframework to >=3.14\n"
+                        "3. Add channels>=4.0 if using websockets\n"
+                        "4. Update psycopg2 → psycopg (version 3) or keep psycopg2-binary\n"
+                        "Return ONLY the updated requirements.txt content."
+                    )
+                else:
+                    instructions = (
+                        python_migration_rules.as_prompt_context_sqlalchemy() + "\n\n"
+                        "Update requirements.txt for SQLAlchemy v2:\n"
+                        "1. Upgrade SQLAlchemy to >=2.0\n"
+                        "2. Add greenlet>=2.0 if using async\n"
+                        "Return ONLY the updated requirements.txt."
+                    )
+
+                updated = self.ask_llm(
+                    "You are a Python dependency migration expert. Return only the updated requirements.txt.",
+                    instructions + f"\n\nCurrent requirements.txt:\n{content}"
+                )
+                req_path.write_text(updated, encoding="utf-8")
+                self._files_changed.append("requirements.txt")
+                self.log("  Updated requirements.txt")
+
+            # pyproject.toml (poetry/hatch)
+            pyproject_path = out / "pyproject.toml"
+            if pyproject_path.exists():
+                content = pyproject_path.read_text(encoding="utf-8")
+                instructions = (
+                    "Update pyproject.toml for the target Python framework:\n"
+                    f"Migration: {self.config.source_stack.value} → {self.config.target_stack.value}\n"
+                    "1. Update python version requires to >=3.11\n"
+                    "2. Update relevant package versions to match the target stack\n"
+                    "Return ONLY the updated pyproject.toml content."
+                )
+                updated = self.ask_llm(
+                    "You are a Python packaging expert. Return only valid TOML content.",
+                    instructions + f"\n\nCurrent pyproject.toml:\n{content[:4000]}"
+                )
+                pyproject_path.write_text(updated, encoding="utf-8")
+                self._files_changed.append("pyproject.toml")
+
+            self.task_done("01.1")
+        except Exception as e:
+            self._add_failure("01.1", "Python Deps Migration", FailureType.BUILD, Severity.CRITICAL, str(e))
+            self.task_fail("01.1")
+
+    def _task_012_python_env(self):
+        self.log("Task 01.2: Migrating Python environment configuration...")
+        try:
+            out = Path(self.config.output_path)
+
+            # Migrate .env / settings files
+            for env_file in list(out.glob(".env*")) + list(out.glob("**/settings.py")):
+                if env_file.is_file() and "node_modules" not in str(env_file):
+                    content = env_file.read_text(encoding="utf-8", errors="ignore")
+
+                    if env_file.name == "settings.py" and "Flask" in self.config.source_stack.value:
+                        # Flask settings → FastAPI pydantic-settings
+                        instructions = (
+                            "Convert this Flask config class to pydantic-settings BaseSettings:\n"
+                            "1. Replace class Config(object): → class Settings(BaseSettings):\n"
+                            "2. Add: from pydantic_settings import BaseSettings\n"
+                            "3. Add type annotations to all fields\n"
+                            "4. Add: class Config: env_file = '.env'\n"
+                            "5. Add at bottom: settings = Settings()\n"
+                            "Return ONLY the updated settings.py content."
+                        )
+                        updated = self.ask_llm(
+                            "You are a FastAPI/pydantic-settings migration expert. Return only valid Python.",
+                            instructions + f"\n\nCurrent settings.py:\n{content[:3000]}"
+                        )
+                        env_file.write_text(updated, encoding="utf-8")
+                        self._files_changed.append(str(env_file.relative_to(out)))
+
+            self.task_done("01.2")
+        except Exception as e:
+            self._add_failure("01.2", "Python Env Migration", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("01.2")

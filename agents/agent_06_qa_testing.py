@@ -29,12 +29,27 @@ class QATestingAgent(BaseAgent):
         route_manifest = self.read_snapshot("route-manifest.json") or {}
         api_contract = self.read_snapshot("pre-migration-api-contract.json") or {}
         prior_context = self._format_prior_failures(prior_failures)
+        lang = self.config.language_family
+        source = self.config.source_stack.value
 
-        self._task_061_vitest_migration(test_baseline, prior_context)
-        self._task_062_e2e_tests(api_contract, prior_context)
-        self._task_063_hydration_tests(route_manifest, prior_context)
-        self._task_064_visual_regression_tests(route_manifest)
-        self._task_065_lighthouse_config()
+        if lang == "java":
+            self._task_junit_migration(test_baseline, prior_context)
+            self._task_062_e2e_tests(api_contract, prior_context)
+        elif lang == "python":
+            self._task_pytest_migration(test_baseline, prior_context)
+            self._task_062_e2e_tests(api_contract, prior_context)
+        else:
+            # Detect what framework we came from
+            if "Mocha" in source:
+                self._task_mocha_to_vitest(prior_context)
+            elif "Enzyme" in source:
+                self._task_enzyme_to_rtl(prior_context)
+            else:
+                self._task_061_vitest_migration(test_baseline, prior_context)
+            self._task_062_e2e_tests(api_contract, prior_context)
+            self._task_063_hydration_tests(route_manifest, prior_context)
+            self._task_064_visual_regression_tests(route_manifest)
+            self._task_065_lighthouse_config()
 
     def _format_prior_failures(self, failures) -> str:
         if not failures:
@@ -43,6 +58,199 @@ class QATestingAgent(BaseAgent):
         for f in failures:
             lines.append(f"[{f.task_id}] {f.error_message}")
         return "\n".join(lines)
+
+    # ─── Mocha → Vitest ───────────────────────────────────────────────────────
+
+    def _task_mocha_to_vitest(self, prior_context: str):
+        self.log("Task 06.1: Migrating Mocha + Chai → Vitest...")
+        try:
+            out = Path(self.config.output_path)
+
+            # Write vitest.config.ts
+            (out / "vitest.config.ts").write_text(self._generate_vitest_config(), encoding="utf-8")
+            self._files_changed.append("vitest.config.ts")
+
+            test_files = (
+                list(out.glob("**/*.test.js")) + list(out.glob("**/*.spec.js")) +
+                list(out.glob("**/*.test.ts")) + list(out.glob("**/*.spec.ts"))
+            )
+            test_files = [f for f in test_files if "node_modules" not in str(f)]
+
+            instructions = (
+                "Migrate this Mocha + Chai test file to Vitest:\n"
+                "1. Remove: const { expect } = require('chai'); → use Vitest's built-in expect\n"
+                "2. Remove: require('mocha') / import from 'mocha'\n"
+                "3. Add: import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest' (or rely on globals)\n"
+                "4. Replace: sinon.stub() → vi.fn() / vi.spyOn()\n"
+                "5. Replace: sinon.restore() → vi.restoreAllMocks()\n"
+                "6. Replace: chai expect(x).to.equal(y) → expect(x).toBe(y)\n"
+                "7. Replace: chai expect(x).to.deep.equal(y) → expect(x).toEqual(y)\n"
+                "8. Replace: chai expect(x).to.be.null → expect(x).toBeNull()\n"
+                "9. Replace: chai expect(x).to.be.true → expect(x).toBe(true)\n"
+                "10. Replace: chai expect(fn).to.throw(Error) → expect(fn).toThrow(Error)\n"
+                "11. Remove: .mocharc.js / .mocharc.yml — use vitest.config.ts instead\n"
+            ) + prior_context
+
+            for f in test_files[:30]:
+                try:
+                    content = f.read_text(encoding="utf-8")
+                    if any(p in content for p in ["mocha", "chai", "sinon", "require('assert')"]):
+                        transformed = self.transform_file(content, instructions, f.name)
+                        f.write_text(transformed, encoding="utf-8")
+                        self._files_changed.append(str(f.relative_to(out)))
+                except Exception as e:
+                    self.log(f"  Could not migrate {f.name}: {e}", level="WARN")
+
+            self.task_done("06.1")
+        except Exception as e:
+            self._add_failure("06.1", "Mocha→Vitest", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("06.1")
+
+    # ─── Enzyme → React Testing Library ──────────────────────────────────────
+
+    def _task_enzyme_to_rtl(self, prior_context: str):
+        self.log("Task 06.1: Migrating Enzyme → React Testing Library (RTL)...")
+        try:
+            out = Path(self.config.output_path)
+
+            # Write vitest.config.ts with RTL setup
+            vitest_config = self._generate_vitest_config()
+            (out / "vitest.config.ts").write_text(vitest_config, encoding="utf-8")
+            self._files_changed.append("vitest.config.ts")
+
+            # Write RTL setup file
+            setup_content = """\
+import '@testing-library/jest-dom';
+"""
+            setup_path = out / "src" / "setupTests.ts"
+            if not setup_path.parent.exists():
+                setup_path.parent.mkdir(parents=True, exist_ok=True)
+            setup_path.write_text(setup_content, encoding="utf-8")
+            self._files_changed.append("src/setupTests.ts")
+
+            test_files = (
+                list(out.glob("**/*.test.tsx")) + list(out.glob("**/*.spec.tsx")) +
+                list(out.glob("**/*.test.jsx")) + list(out.glob("**/*.spec.jsx"))
+            )
+            test_files = [f for f in test_files if "node_modules" not in str(f)]
+
+            instructions = (
+                "Migrate this Enzyme test file to React Testing Library (RTL) + Vitest:\n"
+                "1. Replace: import { shallow, mount } from 'enzyme' → import { render, screen } from '@testing-library/react'\n"
+                "2. Replace: shallow(<Component />) → render(<Component />)\n"
+                "3. Replace: mount(<Component />) → render(<Component />)\n"
+                "4. Replace: wrapper.find('button').simulate('click') → await userEvent.click(screen.getByRole('button'))\n"
+                "5. Replace: wrapper.find('.classname') → screen.getByRole() or screen.getByTestId()\n"
+                "6. Replace: wrapper.text() → screen.getByText()\n"
+                "7. Replace: wrapper.prop('onClick')() → userEvent.click(element)\n"
+                "8. Replace: wrapper.state() → (no direct state access — test observable behavior instead)\n"
+                "9. Replace: wrapper.instance() → (no instance access — test from user perspective)\n"
+                "10. Add: import userEvent from '@testing-library/user-event'\n"
+                "11. Replace jest.* → vi.* (Vitest mocking API)\n"
+                "12. Prefer getByRole > getByTestId > getByText for queries (accessibility-first)\n"
+            ) + prior_context
+
+            for f in test_files[:30]:
+                try:
+                    content = f.read_text(encoding="utf-8")
+                    if "enzyme" in content.lower() or "shallow(" in content or "mount(" in content:
+                        transformed = self.transform_file(content, instructions, f.name)
+                        f.write_text(transformed, encoding="utf-8")
+                        self._files_changed.append(str(f.relative_to(out)))
+                except Exception as e:
+                    self.log(f"  Could not migrate {f.name}: {e}", level="WARN")
+
+            self.task_done("06.1")
+        except Exception as e:
+            self._add_failure("06.1", "Enzyme→RTL", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("06.1")
+
+    # ─── JUnit 4 → JUnit 5 ────────────────────────────────────────────────────
+
+    def _task_junit_migration(self, test_baseline: dict, prior_context: str):
+        self.log("Task 06.1: Migrating JUnit 4 → JUnit 5...")
+        try:
+            from protocols import java_migration_rules
+            out = Path(self.config.output_path)
+
+            java_test_files = list(out.glob("**/src/test/**/*.java"))
+            if not java_test_files:
+                self.task_done("06.1")
+                return
+
+            instructions = (
+                java_migration_rules.as_prompt_context_junit() + "\n\n"
+                "Apply JUnit 4 → JUnit 5 migration to this Java test file.\n"
+                f"{prior_context}"
+            )
+
+            for f in java_test_files[:30]:
+                try:
+                    content = f.read_text(encoding="utf-8")
+                    if "org.junit.Test" in content or "@RunWith" in content or "junit.framework" in content:
+                        transformed = self.transform_file(content, instructions, f.name)
+                        f.write_text(transformed, encoding="utf-8")
+                        self._files_changed.append(str(f.relative_to(out)))
+                except Exception as e:
+                    self.log(f"  Could not migrate {f.name}: {e}", level="WARN")
+
+            self.task_done("06.1")
+        except Exception as e:
+            self._add_failure("06.1", "JUnit Migration", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("06.1")
+
+    # ─── pytest / Django test migration ──────────────────────────────────────
+
+    def _task_pytest_migration(self, test_baseline: dict, prior_context: str):
+        self.log("Task 06.1: Reviewing Python test suite for pytest compatibility...")
+        try:
+            out = Path(self.config.output_path)
+            py_test_files = (
+                list(out.glob("**/test_*.py")) +
+                list(out.glob("**/*_test.py")) +
+                list(out.glob("**/tests/**/*.py"))
+            )
+            py_test_files = [f for f in py_test_files if "__pycache__" not in str(f)]
+
+            if not py_test_files:
+                self.task_done("06.1")
+                return
+
+            if "Flask" in self.config.source_stack.value:
+                instructions = (
+                    "Migrate Flask test file → FastAPI + pytest test file:\n"
+                    "1. Replace: app.test_client() → TestClient(app) from fastapi.testclient\n"
+                    "2. Replace: client.get('/path') → client.get('/path') (same API)\n"
+                    "3. Replace: response.status_code == 200 → assert response.status_code == 200\n"
+                    "4. Replace: response.get_json() → response.json()\n"
+                    "5. Replace: unittest.TestCase subclasses → plain pytest functions where possible\n"
+                    "6. Add: from fastapi.testclient import TestClient\n"
+                    "7. Use pytest fixtures for setup/teardown instead of setUp/tearDown\n"
+                ) + prior_context
+            else:
+                instructions = (
+                    "Review Django test file for Django 5 compatibility:\n"
+                    "1. Replace: self.client.get('/path') → still valid\n"
+                    "2. Add async test support where needed: @pytest.mark.asyncio\n"
+                    "3. Update: TestCase.assertRaisesMessage → assertRaisesMessage (unchanged)\n"
+                    "4. Keep: Django TestCase / TransactionTestCase subclasses (still valid)\n"
+                    "5. Add: pytest-django compatibility if not already using\n"
+                ) + prior_context
+
+            for f in py_test_files[:20]:
+                try:
+                    content = f.read_text(encoding="utf-8")
+                    rel = str(f.relative_to(out))
+                    transformed = self.transform_file(content, instructions, rel)
+                    f.write_text(transformed, encoding="utf-8")
+                    self._files_changed.append(rel)
+                except Exception as e:
+                    self.log(f"  Could not migrate {f.name}: {e}", level="WARN")
+
+            self.task_done("06.1")
+        except Exception as e:
+            self._add_failure("06.1", "pytest Migration", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("06.1")
 
     # ─── Task 06.1 — Jest → Vitest ────────────────────────────────────────────
 

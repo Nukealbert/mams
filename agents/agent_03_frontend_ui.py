@@ -30,7 +30,10 @@ class FrontendUIAgent(BaseAgent):
         prior_context = self._format_prior_failures(prior_failures)
 
         self._task_031_styled_components(prior_context)
+        self._task_031b_emotion_migration(prior_context)
         self._task_032_mui_migration(prior_context)
+        self._task_032b_bootstrap_migration(prior_context)
+        self._task_032c_antd_migration(prior_context)
         self._task_033_tailwind_migration(prior_context)
         self._task_034_seo_metadata(seo_snapshot, prior_context)
         self._task_035_visual_regression()
@@ -255,6 +258,185 @@ class FrontendUIAgent(BaseAgent):
         except Exception as e:
             self._add_failure("03.4", "SEO Metadata Migration", FailureType.SEO, Severity.HIGH, str(e))
             self.task_fail("03.4")
+
+    # ─── Task 03.1b — Emotion → CSS Modules ──────────────────────────────────
+
+    def _task_031b_emotion_migration(self, prior_context: str):
+        self.log("Task 03.1b: Migrating Emotion CSS-in-JS → CSS Modules (if present)...")
+        try:
+            out = Path(self.config.output_path)
+            emotion_files = []
+            for f in list(out.glob("src/**/*.tsx")) + list(out.glob("src/**/*.ts")) + \
+                       list(out.glob("src/**/*.jsx")) + list(out.glob("src/**/*.js")):
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    if "@emotion/react" in content or "@emotion/styled" in content or "css`" in content:
+                        emotion_files.append(str(f.relative_to(out)))
+                except Exception:
+                    pass
+
+            if not emotion_files:
+                self.task_done("03.1b")
+                return
+
+            instructions = (
+                "Migrate this file from Emotion CSS-in-JS → CSS Modules:\n"
+                "1. Replace @emotion/react css`` → import styles from './X.module.css'\n"
+                "2. Replace @emotion/styled styled.div`` → plain div + className={styles.x}\n"
+                "3. Replace css(theme => ...) dynamic styles → data-variant attribute + CSS selectors\n"
+                "4. Extract all emotion styles to .module.css content at bottom after '/* CSS MODULE CONTENT */'\n"
+                "5. Format: /* FILENAME: ComponentName.module.css */\\n<css content>\n"
+                "6. Preserve all media queries, pseudo-selectors, hover states exactly\n"
+                f"{prior_context}"
+            )
+            for rel in emotion_files[:15]:
+                file_path = out / rel
+                if not file_path.exists():
+                    continue
+                try:
+                    source = file_path.read_text(encoding="utf-8")
+                    transformed = self.transform_file(source, instructions, rel)
+                    if "/* CSS MODULE CONTENT */" in transformed:
+                        ts_part, css_part = transformed.split("/* CSS MODULE CONTENT */", 1)
+                        file_path.write_text(ts_part.strip(), encoding="utf-8")
+                        css_lines = css_part.strip().split("\n")
+                        css_filename = rel.replace(".tsx", ".module.css").replace(".ts", ".module.css")
+                        if css_lines and css_lines[0].startswith("/* FILENAME:"):
+                            css_filename = css_lines[0].replace("/* FILENAME:", "").replace("*/", "").strip()
+                            css_content = "\n".join(css_lines[1:])
+                        else:
+                            css_content = css_part.strip()
+                        (out / css_filename).write_text(css_content, encoding="utf-8")
+                        self._files_changed.append(css_filename)
+                    else:
+                        file_path.write_text(transformed, encoding="utf-8")
+                    self._files_changed.append(rel)
+                except Exception as e:
+                    self.log(f"  Could not migrate Emotion in {rel}: {e}", level="WARN")
+
+            self.task_done("03.1b")
+        except Exception as e:
+            self._add_failure("03.1b", "Emotion→CSS Modules", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("03.1b")
+
+    # ─── Task 03.2b — Bootstrap v4 → v5 ─────────────────────────────────────
+
+    def _task_032b_bootstrap_migration(self, prior_context: str):
+        self.log("Task 03.2b: Migrating Bootstrap v4 → v5 (if present)...")
+        try:
+            out = Path(self.config.output_path)
+            bs_files = []
+            for f in list(out.glob("src/**/*.tsx")) + list(out.glob("src/**/*.jsx")) + \
+                       list(out.glob("src/**/*.html")) + list(out.glob("**/*.html")):
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    if "bootstrap" in content.lower() or "data-toggle" in content or "data-dismiss" in content:
+                        bs_files.append(str(f.relative_to(out)))
+                except Exception:
+                    pass
+
+            if not bs_files:
+                self.task_done("03.2b")
+                return
+
+            instructions = """
+Bootstrap v4 → v5 Migration Rules:
+1. Remove jQuery dependency — Bootstrap 5 is vanilla JS only
+2. data-* → data-bs-* attribute renames (CRITICAL):
+   data-toggle="modal"    → data-bs-toggle="modal"
+   data-toggle="collapse" → data-bs-toggle="collapse"
+   data-toggle="dropdown" → data-bs-toggle="dropdown"
+   data-toggle="tooltip"  → data-bs-toggle="tooltip"
+   data-dismiss="modal"   → data-bs-dismiss="modal"
+   data-dismiss="alert"   → data-bs-dismiss="alert"
+   data-target="#x"       → data-bs-target="#x"
+   data-parent="#x"       → data-bs-parent="#x"
+   data-ride="carousel"   → data-bs-ride="carousel"
+   data-slide="prev"      → data-bs-slide="prev"
+   data-interval="N"      → data-bs-interval="N"
+
+3. Utility class renames:
+   ml-* → ms-* (margin-start)
+   mr-* → me-* (margin-end)
+   pl-* → ps-* (padding-start)
+   pr-* → pe-* (padding-end)
+   text-left → text-start
+   text-right → text-end
+   float-left → float-start
+   float-right → float-end
+
+4. Component changes:
+   <button data-dismiss="modal"> → <button data-bs-dismiss="modal">
+   Jumbotron removed → use <div class="p-5 bg-light rounded-3">
+   .badge-* → .text-bg-* (badge-primary → text-bg-primary)
+   .close → .btn-close (and remove &times; content)
+
+5. Update Bootstrap CDN links to v5.3 if using CDN
+6. Update import: import 'bootstrap/dist/css/bootstrap.min.css' (path unchanged but v5 package)
+""" + prior_context
+            self._transform_files_batch(bs_files[:20], instructions, "Bootstrap v4→v5")
+            self.task_done("03.2b")
+        except Exception as e:
+            self._add_failure("03.2b", "Bootstrap Migration", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("03.2b")
+
+    # ─── Task 03.2c — Ant Design v4 → v5 ─────────────────────────────────────
+
+    def _task_032c_antd_migration(self, prior_context: str):
+        self.log("Task 03.2c: Migrating Ant Design v4 → v5 (if present)...")
+        try:
+            out = Path(self.config.output_path)
+            antd_files = []
+            for f in list(out.glob("src/**/*.tsx")) + list(out.glob("src/**/*.ts")) + \
+                       list(out.glob("src/**/*.jsx")) + list(out.glob("src/**/*.js")):
+                try:
+                    content = f.read_text(encoding="utf-8", errors="ignore")
+                    if "antd" in content or "ant-design" in content:
+                        antd_files.append(str(f.relative_to(out)))
+                except Exception:
+                    pass
+
+            if not antd_files:
+                self.task_done("03.2c")
+                return
+
+            instructions = """
+Ant Design v4 → v5 Migration Rules:
+1. CSS-in-JS: Ant Design v5 uses CSS-in-JS (cssinjs) — REMOVE Less customization:
+   Remove: import '~antd/dist/antd.less';
+   Add:    import 'antd/dist/reset.css';
+   Remove: less-loader / craco-less configuration
+
+2. ConfigProvider theme customization:
+   BEFORE: <ConfigProvider theme={{ primaryColor: '#1890ff' }}>
+   AFTER:  <ConfigProvider theme={{ token: { colorPrimary: '#1890ff' } }}>
+
+3. Component changes (breaking):
+   Form.Item:
+     - name prop now only accepts string[] (not object paths)
+     - Replace: <Form.Item name="user.name"> with <Form.Item name={['user', 'name']}>
+
+   Typography:
+     - Typography.Link → use href prop (no onClick-based nav)
+
+   Table:
+     - summary prop changes: render(data) → summary function receives pageData
+
+4. Removed components/props:
+   - BackTop component → FloatButton.BackTop
+   - Dropdown.Button → Dropdown + Button composition
+   - Comment component → removed (use custom or antd-comment-react)
+
+5. Icon imports: still from @ant-design/icons (unchanged)
+
+6. Design tokens (all className-based styles replaced by design tokens):
+   Replace: className="ant-btn-primary" hardcoded classes → use component props
+""" + prior_context
+            self._transform_files_batch(antd_files[:15], instructions, "Ant Design v4→v5")
+            self.task_done("03.2c")
+        except Exception as e:
+            self._add_failure("03.2c", "Ant Design Migration", FailureType.BUILD, Severity.HIGH, str(e))
+            self.task_fail("03.2c")
 
     # ─── Task 03.5 — Visual Regression ───────────────────────────────────────
 
